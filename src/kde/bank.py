@@ -33,15 +33,20 @@ def log_kde_fast(y: np.ndarray, components: np.ndarray,
     N, M = len(y), len(components)
     out = np.empty(N, dtype=np.float64)
     log_norm = -np.log(M) - np.log(2.0 * np.pi * bandwidth ** 2)
-    inv2h2 = 1.0 / (2.0 * bandwidth ** 2)
-    chunk = 4096
+    inv2h2 = np.float32(1.0 / (2.0 * bandwidth ** 2))
+    yr = np.ascontiguousarray(y.real, dtype=np.float32)
+    yi = np.ascontiguousarray(y.imag, dtype=np.float32)
+    cr = np.ascontiguousarray(components.real, dtype=np.float32)
+    ci = np.ascontiguousarray(components.imag, dtype=np.float32)
+    chunk = 2048
     for i in range(0, N, chunk):
-        yi = y[i:i + chunk]                                   # (B,)
-        d2 = np.abs(yi[:, None] - components[None, :]) ** 2   # (B, M)
+        dr = yr[i:i + chunk, None] - cr[None, :]
+        di = yi[i:i + chunk, None] - ci[None, :]
+        d2 = dr * dr + di * di
         m = d2.min(axis=1)
         out[i:i + chunk] = log_norm + (
-            -m * inv2h2
-            + np.log(np.exp(-(d2 - m[:, None]) * inv2h2).sum(axis=1))
+            -m.astype(np.float64) * float(inv2h2)
+            + np.log(np.exp(-(d2 - m[:, None]) * inv2h2).sum(axis=1, dtype=np.float64))
         )
     return out
 

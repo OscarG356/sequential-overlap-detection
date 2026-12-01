@@ -1,4 +1,4 @@
-"""Inventario de adquisiciones: recorre el árbol, parsea (ChSp, OSNR)
+"""Inventario de adquisiciones: recorre el árbol, parsea (ChSp, OSNR, song)
 y produce un DataFrame reproducible con la etiqueta geométrica."""
 from __future__ import annotations
 
@@ -10,16 +10,23 @@ import pandas as pd
 import yaml
 
 # --- parseo de nombres de archivo ---
-# Ej: "16QAM_3x16GBd_consY23dB.csv" -> osnr=23.0
-#     "16QAM_3x16GBd_consY21.5dB.csv" -> osnr=21.5
+# Ej: "song1_29.05dB_0km_0dBm.parquet" -> song="song1", osnr=29.05
+#     "16QAM_3x16GBd_consY23dB.csv" -> osnr=23.0
 _OSNR_RE = re.compile(r"(?:consY|_)(?P<osnr>[\d.]+)dB")
 
 def _parse_osnr(fname: str) -> float | None:
     m = _OSNR_RE.search(fname)
     return float(m.group("osnr")) if m else None
 
+def _parse_song(fname: str) -> str:
+    """Extrae el identificador de adquisición songN (ej. song1, song2)."""
+    parts = fname.split("_")
+    if parts and parts[0].startswith("song"):
+        return parts[0]
+    return "song1"
+
 def _parse_chsp_from_dir(dirname: str) -> float | str:
-    """'16GHz'->16.0, '15p5GHz'->15.5, 'single_ch'->'single'."""
+    """'16GHz'->16.0, '15p5GHz'->15.5, '28p5GHz'->28.5, 'single_ch'->'single'."""
     if dirname == "single_ch":
         return "single"
     m = re.match(r"(?P<val>[\dp]+)GHz$", dirname)
@@ -30,16 +37,18 @@ def _parse_chsp_from_dir(dirname: str) -> float | str:
 def _label_geometrica(chsp, boundary: float) -> int | None:
     """z=1 traslape (ChSp < B_nom), z=0 sin traslape (ChSp > B_nom).
     None si es ambiguo o control sin canal adyacente."""
-    if not isinstance(chsp, float):
+    if not isinstance(chsp, (float, int)):
         return None
-    if chsp == boundary:
+    chsp_f = float(chsp)
+    if abs(chsp_f - boundary) < 1e-6:
         return None  # frontera exacta: no se etiqueta duro
-    return 1 if chsp < boundary else 0
+    return 1 if chsp_f < boundary else 0
 
 @dataclass
 class InventoryConfig:
     root: Path
     boundary_ghz: float
+    focus_chsp: list[float]
     ambiguous_dirs: list[str]
     control_dirs: list[str]
     ignore_files: list[str]
@@ -48,17 +57,33 @@ class InventoryConfig:
     @classmethod
     def from_yaml(cls, path: str | Path) -> "InventoryConfig":
         path = Path(path)
-        with open(path) as f:
+        with open(path, encoding="utf-8") as f:
             cfg = yaml.safe_load(f)["data"]
-        raw_root = Path(cfg["root"])
-        if not raw_root.is_absolute() and not raw_root.exists():
-            if (path.parent / raw_root).exists():
-                raw_root = (path.parent / raw_root).resolve()
-            elif Path("data/raw/raw_data").exists():
-                raw_root = Path("data/raw/raw_data").resolve()
+        
+        # Estrategia de búsqueda robusta para encontrar la carpeta real de datos
+        candidates = [
+            Path(cfg.get("root", "")),
+            Path(cfg.get("fallback_root", "")),
+            path.parent / cfg.get("root", ""),
+            path.parent / cfg.get("fallback_root", ""),
+            Path(r"C:\Users\hcolo\Desktop\Sistemas bajo incetidumbre\Proyecto final\Código proyecto final\raw_data\raw_data"),
+            Path(r"../../Código proyecto final/raw_data/raw_data").resolve(),
+            Path("data/raw/raw_data").resolve(),
+        ]
+        
+        raw_root = None
+        for cand in candidates:
+            if cand and cand.exists():
+                raw_root = cand.resolve()
+                break
+                
+        if raw_root is None:
+            raw_root = Path(cfg.get("root", ""))
+
         return cls(
             root=raw_root,
             boundary_ghz=float(cfg["boundary_ghz"]),
+            focus_chsp=[float(x) for x in cfg.get("focus_chsp", [])],
             ambiguous_dirs=list(cfg.get("ambiguous_dirs", [])),
             control_dirs=list(cfg.get("control_dirs", [])),
             ignore_files=list(cfg.get("ignore_files", [])),
@@ -69,13 +94,13 @@ def build_inventory(cfg: InventoryConfig) -> pd.DataFrame:
     rows = []
     root = cfg.root
     if not root.exists():
-        raise FileNotFoundError(f"No existe root: {root}")
+        raise FileNotFoundError(f"No existe root del dataset: {root}")
 
     paths = sorted([*root.rglob("*.csv"), *root.rglob("*.parquet")])
     for csv_path in paths:
         rel = csv_path.relative_to(root)
         parts = rel.parts
-        # Nuevo formato: escenario/ChSp/archivo.parquet; legado: ChSp/archivo.csv.
+        # Formato esperado: escenario/ChSp/archivo.parquet (len >= 3)
         scenario = parts[0] if len(parts) >= 3 else ""
         if cfg.scenarios and scenario not in cfg.scenarios:
             continue
@@ -86,6 +111,7 @@ def build_inventory(cfg: InventoryConfig) -> pd.DataFrame:
 
         chsp = _parse_chsp_from_dir(chsp_dir)
         osnr = _parse_osnr(csv_path.name)
+        song = _parse_song(csv_path.name)
 
         is_ambiguous = chsp_dir in cfg.ambiguous_dirs
         is_control = chsp_dir in cfg.control_dirs or chsp == "single"
@@ -97,17 +123,42 @@ def build_inventory(cfg: InventoryConfig) -> pd.DataFrame:
         rows.append({
             "capture_id": rel.as_posix().rsplit(".", 1)[0],
             "scenario": scenario,
+            "song": song,
             "chsp_ghz": chsp,
             "chsp_dir": chsp_dir,
             "osnr_db": osnr,
-            "path": str(csv_path),
+            "path": str(csv_path.resolve()),
             "is_ambiguous": is_ambiguous,
             "is_control": is_control,
             "label_geometrica": label,  # 1=traslape, 0=sin, None=ambiguo/control
         })
 
-    df = pd.DataFrame(rows).sort_values(["chsp_dir", "osnr_db"]).reset_index(drop=True)
+    df = pd.DataFrame(rows).sort_values(["chsp_dir", "osnr_db", "song"]).reset_index(drop=True)
     return df
+
+def filter_balanced_dataset(inv: pd.DataFrame, focus_chsp: list[float] | None = None,
+                            required_songs: list[str] | None = None) -> pd.DataFrame:
+    """Filtra únicamente las condiciones físicas (ChSp, OSNR) compartidas por todas las canciones requeridas.
+    Garantiza cobertura perfecta sin desbalances ni datos faltantes entre train/val/test."""
+    required_songs = required_songs or ["song1", "song2", "song3", "song4"]
+    
+    sub = inv[inv["label_geometrica"].notna()].copy()
+    if focus_chsp:
+        sub = sub[sub["chsp_ghz"].isin(focus_chsp)].copy()
+        
+    condition_sets = {
+        s: set(zip(sub.loc[sub["song"].eq(s), "chsp_ghz"].astype(float),
+                   sub.loc[sub["song"].eq(s), "osnr_db"].astype(float).round(2)))
+        for s in required_songs
+    }
+    
+    common_conditions = set.intersection(*condition_sets.values())
+    
+    balanced = sub[
+        sub.apply(lambda r: (float(r["chsp_ghz"]), round(float(r["osnr_db"]), 2)) in common_conditions, axis=1)
+    ].copy().sort_values(["chsp_ghz", "osnr_db", "song"]).reset_index(drop=True)
+    
+    return balanced
 
 def summarize(df: pd.DataFrame) -> str:
     lines = []
@@ -119,5 +170,6 @@ def summarize(df: pd.DataFrame) -> str:
     lines.append("Por directorio (ChSp):")
     for d, g in df.groupby("chsp_dir", sort=False):
         zs = g["label_geometrica"].dropna().unique().tolist()
-        lines.append(f"  {d:12s} n={len(g):2d}  OSNR=[{g['osnr_db'].min()}..{g['osnr_db'].max()}]  z={zs}")
+        songs = sorted(g["song"].unique().tolist())
+        lines.append(f"  {d:12s} n={len(g):2d}  OSNR=[{g['osnr_db'].min()}..{g['osnr_db'].max()}]  z={zs}  songs={songs}")
     return "\n".join(lines)

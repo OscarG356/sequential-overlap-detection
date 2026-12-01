@@ -1,26 +1,40 @@
-# Configuración global del proyecto
+# Configuración global del proyecto: Monitoreo secuencial de traslape espectral (32 GBd Nyquist-WDM)
 data:
+  # Ruta al dataset de capturas IQ reales
   root: "../data/raw/raw_data"
+  fallback_root: "../../Código proyecto final/raw_data/raw_data"
   scenarios: ["32G_B2B"]
   rs_gbaud: 32.0
   rolloff: 0.1
   # B_nom = 32 * 1.1 = 35.2 GHz
   boundary_ghz: 35.2
+  # Incluye 50.0 GHz para reportar resultados con y sin 50 GHz (Tabla 3 y Paso 11 de la guía)
+  focus_chsp: [28.5, 29.0, 29.5, 30.0, 30.5, 31.0, 31.5, 32.0, 32.5, 33.0, 33.5, 34.0, 34.5, 35.0, 35.5, 36.0, 37.5, 50.0]
   ambiguous_dirs: []
   control_dirs: []
   ignore_files: []
 
 blocks:
-  size: 100          # m símbolos por bloque
+  size: 100               # m símbolos por bloque de observación
   disjoint: true
+  max_blocks: 10          # Horizonte máximo H = 10 bloques (1,000 símbolos)
+  slices_per_capture: 1   # 1 episodio completo de 1000 símbolos por captura independiente
 
 split:
   strategy: "by_song"
-  train_songs: ["song1", "song2"]
-  val_songs: ["song3"]
-  test_songs: ["song4"]
+  kde_train: ["song1"]    # Ajuste de densidades continuas
+  policy_train: ["song2"] # Entrenamiento de la política de parada (SARSA)
+  val_songs: ["song3"]    # Validación y calibración de hiperparámetros
+  test_songs: ["song4"]   # Evaluación ciega final fuera de muestra
 
 kde:
-  subsample: 3000
-  bandwidth: 0.05   # h absoluto para sklearn
-  seed: 0
+  subsample: 500          # Centros complejos por condición (~31 muestras por cúmulo 16-QAM)
+  bandwidth: 0.06         # h calibrado para preservar los 16 cúmulos de la constelación 16-QAM
+  temperature: 20.0       # T: factor de atemperamiento de verosimilitud
+  seed: 7
+
+costs:
+  c_fn: 10.0              # Costo de falso negativo (omisión de colisión de canal)
+  c_fp: 5.0               # Costo de falso positivo (falsa alarma)
+  c_obs: 0.01             # Costo operativo por bloque observado
+  gamma: 1.0              # Factor de descuento (horizonte finito)

@@ -1,0 +1,225 @@
+\documentclass[conference]{IEEEtran}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[spanish,es-nodecimaldot]{babel}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{cite}
+\usepackage{url}
+\usepackage{hyperref}
+\usepackage{array}
+\usepackage{multirow}
+
+\title{Monitoreo Secuencial Bayesiano de Traslape Espectral: Comparación de Políticas de Parada con SARSA y Q-learning}
+
+\author{
+\IEEEauthorblockN{Hanna Isabella Colorado Martínez}
+\IEEEauthorblockA{Universidad de Antioquia\\
+Facultad de Ingeniería\\
+hanna.colorado@udea.edu.co\\
+Medellín, Colombia}
+\and
+\IEEEauthorblockN{Oscar Andrés Gutierrez Rivadneira}
+\IEEEauthorblockA{Universidad de Antioquia\\
+Facultad de Ingeniería\\
+oscar.gutierrezr@udea.edu.co\\
+Medellín, Colombia}
+}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Este trabajo estudia cuándo detener la adquisición de símbolos IQ para decidir si dos canales ópticos Nyquist-WDM presentan traslape espectral. El problema se formula como un proceso de decisión de creencias con horizonte finito y se compara una política heurística de ventana fija, una política de umbrales, SARSA, Q-learning y programación dinámica. La evidencia proviene de 432 capturas reales agrupadas por cuatro adquisiciones, usando una separación exclusiva por adquisición: song1 ajusta las densidades KDE, song2 entrena las políticas, song3 fija hiperparámetros y song4 evalúa los métodos sin ajustar. Para $C_{\text{obs}}=0.01$, la política de umbral obtiene el menor costo balanceado en prueba ciega: 2.580 con 50 GHz y 2.452 sin 50 GHz, frente a 2.500 y 2.561 de las baselines trivial y ventana fija, respectivamente. El aprendizaje tabular no supera al umbral en el conjunto completo, lo que muestra que una baja cantidad de episodios limita la generalización. Los resultados negativos y las diferencias en los índices son relevantes para el análisis crítico de la decisión secuencial bajo incertidumbre.
+\end{abstract}
+
+\begin{IEEEkeywords}
+Aprendizaje por refuerzo, POMDP, monitoreo óptico, SARSA, Q-learning, detección secuencial, KDE.
+\end{IEEEkeywords}
+
+\section{Introducción}
+
+En sistemas ópticos Nyquist-WDM, la separación de canales debe evaluarse antes de que una adquisición provoque decisiones de configuración innecesarias o omita una colisión real. Procesar siempre una captura completa evita premura, pero consume procesamiento y latencia. Una parada temprana reduce costo, pero puede generar falsos positivos o falsos negativos.
+
+La frontera nominal se define como
+\begin{equation}
+B_{\text{nom}}=R_s(1+\rho)=32(1+0.1)=35.2\ \text{GHz},
+\end{equation}
+donde $R_s=32$ GBd y el factor de roll-off es $\rho=0.1$. Cada captura recibe una etiqueta geométrica $z=1$ si $\text{ChSp}<B_{\text{nom}}$, y $z=0$ si $\text{ChSp}>B_{\text{nom}}$. Esta etiqueta representa traslape espacial; no constituye por sí sola una medición de BER o calidad de servicio.
+
+El objetivo es determinar cuántos bloques de 100 símbolos IQ deben observarse antes de declarar $z$. La hipótesis de trabajo es que una decisión secuencial, basada en la creencia bayesiana y aprendida o ajustada fuera del conjunto de prueba, reduce el costo frente a clasificar con una ventana fija.
+
+\section{Problema y Modelo}
+
+\subsection{Espacio de estados y acciones}
+Sea $B_k$ el $k$-ésimo bloque independiente disjunto de símbolos complejos normalizados $y=I+jQ$. Cada captura tiene una condición física $c=(\text{ChSp},\text{OSNR})$ fija y una etiqueta $z(c)\in\{0,1\}$.
+
+El estado es la creencia agregada
+\begin{equation}
+b_k=P(z=1\mid B_1,\ldots,B_k)\in[0,1].
+\end{equation}
+El agente dispone de tres acciones: declarar sin traslape, declarar con traslape o observar otro bloque. El horizonte máximo es $H=10$, y cada bloque contiene $m=100$ símbolos.
+
+\subsection{Inferencia bayesiana}
+Se construyó un banco de estimadores KDE gaussianos de dos dimensiones sobre las muestras $I/Q$ de cada condición. El banco contiene 108 condiciones y utiliza ancho de banda $h=0.06$, 500 centros por condición y temperatura $T=20$ para atemperar las verosimilitudes.
+
+El prior está balanceado por clase: cada clase recibe probabilidad 0.5 y la probabilidad se reparte uniformemente entre sus condiciones. La actualización utiliza log-verosimilitudes y normalización log-sum-exp. La expresión usada es
+\begin{equation}
+b_k=\frac{\sum_{c:z(c)=1}\pi(c)
+\prod_{j=1}^{k}p(y_j\mid c)}
+{\sum_{c}\pi(c)\prod_{j=1}^{k}p(y_j\mid c)}.
+\end{equation}
+
+\subsection{Costos y parada}
+Las acciones terminales reciben $C_{\text{FN}}=10$ por omitir traslape y $C_{\text{FP}}=5$ por falsa alarma. Cada bloque observado cuesta $C_{\text{obs}}$. El costo balanceado evaluado por episodio es
+\begin{equation}
+\mathcal{J}=0.5\,C_{\text{FN}}\mathrm{FNR}
++0.5\,C_{\text{FP}}\mathrm{FPR}
++C_{\text{obs}}\bar{N},
+\end{equation}
+donde $\bar{N}$ es el número medio de símbolos observados.
+
+\section{Métodos y Línea Base}
+
+Se compararon las siguientes familias:
+\begin{itemize}
+\item \textbf{Trivial}: declara traslape sin observar símbolos.
+\item \textbf{Ventana fija}: observa tres bloques y clasifica con la creencia final.
+\item \textbf{Umbral}: ajusta $\eta_{\text{low}}$ y $\eta_{\text{high}}$ en validación y para si $b_k\leq\eta_{\text{low}}$ o $b_k\geq\eta_{\text{high}}$.
+\item \textbf{SARSA}: controla la parada con actualización tabular on-policy,
+\begin{equation}
+Q(s,a)\leftarrow Q(s,a)+\alpha[r+\gamma Q(s',a')-Q(s,a)].
+\end{equation}
+\item \textbf{Q-learning}: usa el operador off-policy,
+\begin{equation}
+Q(s,a)\leftarrow Q(s,a)+\alpha[r+\gamma\max_{a'}Q(s',a')-Q(s,a)].
+\end{equation}
+\item \textbf{DP}: referencia de programación dinámica para el horizonte acotado.
+\end{itemize}
+
+Para el control tabular se discretizó $b_k$ en 20 estados y se usaron tres acciones. Los parámetros incluyen $\alpha=0.10$, $\gamma=0.99$ y decaimiento de $\epsilon$ de 0.30 a 0.005. SARSA y Q-learning se entrenaron con cinco semillas.
+
+\section{Protocolo Experimental}
+
+Las cuatro canciones representan particiones exclusivas de 108 condiciones comunes:
+\begin{itemize}
+\item song1 ajusta el banco KDE.
+\item song2 contiene los episodios de entrenamiento de las políticas.
+\item song3 se usa para calibración y selección de hiperparámetros.
+\item song4 se reserva para prueba ciega.
+\end{itemize}
+
+Cada partición contiene 108 capturas. Cada adquisición genera un episodio con diez bloques disjuntos de 100 símbolos. Por tanto, el total disponible es de 432 capturas, aunque se excluye el escenario 50 GHz en el análisis secundario. El barrido de $C_{\text{obs}}$ incluye $0.005$, $0.010$, $0.020$ y $0.050$. La reproducción usa semillas [7, 42, 101, 202, 303] y el código ejecutable está en el notebook principal.
+
+Las métricas principales son exactitud balanceada, AUC, Brier balanceado, tasa de falsos positivos (FPR), tasa de falsos negativos (FNR), costo balanceado y símbolos observados. La exactitud balanceada se calcula como el promedio de la exactitud dentro de cada clase.
+
+\section{Resultados}
+
+\subsection{Calibración en validación}
+La Tabla~\ref{tab:calibration} muestra el desempeño de la creencia sobre song3. El máximo AUC ocurre en el bloque 4, con 400 símbolos observados. La exactitud balanceada alcanza su máximo en el bloque 3. El Brier balanceado es mínimo en el bloque 4, con 0.2283.
+
+\begin{table}[!t]
+\caption{Diagnóstico balanceado en validación (song3)}
+\label{tab:calibration}
+\centering
+\begin{tabular}{r r r r r}
+\toprule
+Bloque & Símbolos & AUC & Brier & Exactitud \\
+\midrule
+1 & 100 & 0.6415 & 0.2378 & 0.5897 \\
+2 & 200 & 0.6507 & 0.2342 & 0.6044 \\
+3 & 300 & 0.6805 & 0.2291 & 0.6243 \\
+4 & 400 & 0.6871 & 0.2283 & 0.6118 \\
+5 & 500 & 0.6724 & 0.2312 & 0.5868 \\
+10 & 1000 & 0.6125 & 0.2668 & 0.5625 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Prueba ciega con $C_{\text{obs}}=0.01$}
+La Tabla~\ref{tab:test} resume la evaluación fuera del entrenamiento. El umbral utiliza los parámetros ajustados en validación $(\eta_{\text{low}},\eta_{\text{high}})=(0.25,0.55)$. La ventana fija observa 300 símbolos.
+
+\begin{table}[!t]
+\caption{Resultados ciegos en song4 para $C_{\text{obs}}=0.01$}
+\label{tab:test}
+\centering
+\begin{tabular}{l c c c c c}
+\toprule
+Familia & Costo & Exactitud & FPR & FNR & Símbolos \\
+\midrule
+Trivial & 2.500 & 0.500 & 1.000 & 0.000 & 0 \\
+Ventana fija & 2.607 & 0.536 & 0.825 & 0.103 & 300 \\
+Umbral & \textbf{2.580} & \textbf{0.597} & 0.600 & 0.206 & 495.4 \\
+SARSA & 2.649 & 0.548 & 0.780 & 0.124 & 816.1 \\
+Q-learning & 2.622 & 0.533 & 0.855 & 0.079 & 877.6 \\
+DP & 2.987 & 0.494 & 0.850 & 0.162 & 530.6 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Al excluir 50 GHz quedan 99 capturas. En este caso el umbral reduce el costo a 2.452 y alcanza exactitud 0.623, con FPR 0.548 y FNR 0.206. SARSA alcanza costo 2.569 y exactitud 0.564, mientras que Q-learning obtiene costo 2.549 y exactitud 0.547.
+
+La política trivial presenta costo 2.500 con 50 GHz y 2.561 sin 50 GHz en la correspondiente línea ventana fija: al excluir 50 GHz, la trivial mantiene costo 2.500 y exactitud 0.500. Por tanto, el umbral supera a la línea base trivial solo bajo el análisis sin 50 GHz y también mejora sustancialmente la exactitud en ambos conjuntos.
+
+\subsection{Sensibilidad a $C_{\text{obs}}$}
+Al aumentar el costo de observación de 0.005 a 0.050, el costo balanceado aumenta para todas las familias. Con 50 GHz, el umbral es cercano a 2.555 en $C_{\text{obs}}=0.005$ y 2.785 en $0.050$. La ventana fija pasa de 2.592 a 2.727. Los agentes tabulares presentan mayor dispersión entre semillas y no forman una política dominante.
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=\columnwidth]{fig/comparacion_politicas.pdf}
+\caption{Gráfica extraída del notebook: comparación de costo balanceado y símbolos observados por familia de política.}
+\label{fig:comparison}
+\end{figure}
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=\columnwidth]{fig/calibracion_validacion.pdf}
+\caption{Gráfica extraída del notebook: AUC, Brier balanceado y exactitud en validación por bloque.}
+\label{fig:calibration}
+\end{figure}
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=\columnwidth]{fig/convergencia_rl.pdf}
+\caption{Gráfica extraída del notebook: curvas de convergencia de SARSA y Q-learning.}
+\label{fig:learning}
+\end{figure}
+
+\subsection{Frontera espectral}
+Se analizó especialmente el par 35.0/35.5 GHz. En este subconjunto, el umbral obtiene costo 1.105 y exactitud 0.792, frente a 1.905 y 0.625 de la ventana fija. El costo bajo también refleja que esta región contiene cuatro combinaciones de OSNR y que no se debe extrapolar el valor global a cualquier condición.
+
+\section{Discusión}
+
+El resultado principal es negativo para afirmar que el aprendizaje por refuerzo supera al umbral. Tanto SARSA como Q-learning requieren estimar una tabla con 20 estados y tres acciones utilizando únicamente 108 episodios de entrenamiento. Esto produce una varianza entre semillas visible en el costo y en el uso de símbolos.
+
+La mejor decisión no consiste necesariamente en observar hasta 1000 símbolos. El bloque 4 produce el mejor AUC y el menor Brier en validación, pero la política ajustada puede seguir observando hasta el límite si la creencia permanece ambigua. Esto explica por qué el umbral supera a la ventana fija en exactitud, pero no reduce su cantidad media por debajo de 495 símbolos.
+
+SARSA conserva menor FPR que Q-learning en el conjunto principal, pero usa más símbolos. En el conjunto sin 50 GHz, la comparación cambió y Q-learning obtuvo menor costo. Esta sensibilidad impide declarar un método universalmente superior.
+
+\subsection{Limitaciones}
+Primero, los símbolos dentro de una captura se tratan como evidencia aproximadamente independiente, aunque el filtrado puede introducir correlación temporal. Segundo, el banco KDE usa un ancho global $h=0.06$ y no incorpora OSNR como variable continua. Tercero, la etiqueta geométrica no mide degradación de BER. Cuarto, el conjunto 50 GHz constituye una condición externa importante y altera la proporción y dificultad del test. Finalmente, se dispone de cinco semillas, que permiten medir dispersión pero no reemplazan un intervalo estadístico con más particiones independientes.
+
+\section{Reproducibilidad y Contribución}
+
+El experimento utiliza el archivo \texttt{configs/experiment.yaml}, el notebook \texttt{notebooks/proyecto\_final\_organizado.ipynb} y los módulos de datos, KDE y políticas ubicados en \texttt{src/}. El notebook carga el banco \texttt{data/processed/kde\_bank.pkl} y episodios procesados. Las operaciones propias del proyecto incluyen inventario, inferencia bayesiana, políticas de parada y evaluación comparativa. Las herramientas externas están limitadas a NumPy, Pandas, scikit-learn, SciPy/Matplotlib y PyArrow según el cargador.
+
+\section{Conclusión}
+
+Se formuló un POMDP de parada para monitorear traslape espectral y se comparó una política trivial, una ventana fija, un umbral bayesiano, SARSA, Q-learning y DP. En prueba ciega, el umbral fue el método de menor costo entre las políticas evaluadas con $C_{\text{obs}}=0.01$, con costo 2.580 y exactitud 0.597 con 50 GHz, y costo 2.452 y exactitud 0.623 sin 50 GHz. SARSA y Q-learning no superaron esa línea base ajustada en el conjunto principal.
+
+La evidencia apoya una conclusión prudente: el diseño de la inferencia y del costo resulta más determinante que la elección tabular del algoritmo RL con solo 108 episodios por partición. Como trabajo futuro se recomienda incorporar secuencias de símbolos, KDE por OSNR, un modelo Bayesiano más calibrado y una evaluación con más adquisiciones independientes.
+
+\section*{Agradecimientos}
+Se agradece la orientación del curso Sistemas de Decisión Autónoma bajo Incertidumbre y el uso del conjunto de datos óptico proporcionado para el proyecto.
+
+\begin{thebibliography}{00}
+\bibitem{b1} R. S. Sutton and A. G. Barto, \emph{Reinforcement Learning: An Introduction}, 2nd ed. Cambridge, MA, USA: MIT Press, 2018.
+\bibitem{b2} C. J. C. H. Watkins and P. Dayan, ``Q-learning,'' \emph{Machine Learning}, vol. 8, no. 3--4, pp. 279--292, 1992.
+\bibitem{b3} G. J. Gordon, ``Stable function approximation in dynamic programming,'' in \emph{Proc. 12th Int. Conf. Machine Learning}, 1995, pp. 261--268.
+\bibitem{b4} B. W. Silverman, \emph{Density Estimation for Statistics and Data Analysis}. Boca Raton, FL, USA: Chapman \& Hall/CRC, 1986.
+\bibitem{b5} K. P. Murphy, \emph{Machine Learning: A Probabilistic Perspective}. Cambridge, MA, USA: MIT Press, 2012.
+\bibitem{b6} M. L. Puterman, \emph{Markov Decision Processes: Discrete Stochastic Dynamic Programming}. Hoboken, NJ, USA: Wiley, 1994.
+\end{thebibliography}
+
+\end{document}
